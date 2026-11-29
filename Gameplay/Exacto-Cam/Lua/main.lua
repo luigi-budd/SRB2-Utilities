@@ -1,10 +1,12 @@
-local MYVERSION = 115
+local MYVERSION = 117
 if rawget(_G, "ExactoCam_Version")
 	if ExactoCam_Version == MYVERSION then return end
 	if (ExactoCam_Version > MYVERSION) then return end
 end
 rawset(_G,"ExactoCam_Version", MYVERSION)
 local TR = TICRATE
+
+local CEILINGHACK = 12*FU
 
 local function P_ClosestPointOnLine3D(p, lstart, lend)
 	local t,d
@@ -38,25 +40,26 @@ local function SafeVecPos(v, mo, absolute)
 	end
 	--destz = clamp(mo.floorz + FU, $, mo.ceilingz - 30*FU)
 	
-	local oldmz = mo.momz
-	mo.momz = destz - mo.z
-	P_ZMovement(mo)
-	if (mo.z ~= destz)
-		mo.momz = oldmz; return false;
-	end
-	mo.momz = oldmz
-	
-	if not (mo.flags & MF_NOCLIPHEIGHT)
-		if mo.z >= mo.ceilingz - 30*FU then return false; end
-		if mo.z <= mo.floorz then return false; end
-	end
-	
 	if not P_TryMove(mo, destx, desty, true)
 		return false
 	end
 	if (mo.eflags & MFE_JUSTSTEPPEDDOWN)
 		return false
 	end
+	
+	local oldmz = mo.momz
+	mo.momz = destz - mo.z
+	P_ZMovement(mo)
+	
+	if not (mo.tracer.flags & MF_NOCLIPHEIGHT)
+		if mo.z >= mo.ceilingz - CEILINGHACK - mo.height then return false; end
+		if mo.z <= mo.floorz then return false; end
+	end
+	
+	if (mo.z ~= destz)
+		mo.momz = oldmz; return false;
+	end
+	mo.momz = oldmz
 	
 	return true
 end
@@ -92,11 +95,12 @@ local cv_camdist = CV_FindVar("cam_dist")
 local cv_camheight = CV_FindVar("cam_height")
 local cv_camrotate = CV_FindVar("cam_rotate")
 local cv_chasecam = CV_FindVar("chasecam")
-local exitingzoom = FU
 
 local sidefrac = 0
 local idletime = 0
 local twodanim = 0
+local exitingzoom = FU
+local signmobj
 
 local blockingmobjs = {}
 local movewasblocked = false
@@ -150,6 +154,7 @@ addHook("KeyUp",function(ev)
 	end
 end)
 
+local wasusingexacto = false
 local camerawasswitched = false
 local VIEW_MAXANIM = 8
 local viewpointswitch = {
@@ -190,11 +195,13 @@ rawset(_G, "ExactoCam_Thinker", function(p, camera)
 	if ((p.awayviewtics > 0) and (p.awayviewmobj ~= cammo))
 	or (camerawasswitched)
 	-- or (p.awayviewtics == 0 and not cv_chasecam.value)
-		if (p.awayviewaiming == AIMING) and not (freecam_active)
+		if (p.awayviewaiming == AIMING) and not (freecam_active) and wasusingexacto
 			p.awayviewaiming = 0
 		end
+		wasusingexacto = false
 		return
 	end
+	wasusingexacto = true
 	
 	if (p.powers[pw_carry] == CR_NIGHTSFALL or p.powers[pw_carry] == CR_NIGHTSMODE) then return end
 	
@@ -205,6 +212,7 @@ rawset(_G, "ExactoCam_Thinker", function(p, camera)
 		cammo.flags = $|MF_NOCLIP|MF_NOCLIPHEIGHT|MF_NOGRAVITY|MF_NOSECTOR|MF_NOBLOCKMAP|MF_NOTHINK
 		cammo.exactocam = true
 	end
+	cammo.tracer = me
 	cammo.height = 16 * me.scale
 	cammo.radius = 4 * me.scale
 	
@@ -220,13 +228,19 @@ rawset(_G, "ExactoCam_Thinker", function(p, camera)
 	local stepmul = FixedDiv(currentsteps*FU, MAX_STEPS*FU)
 	local camflip = P_MobjFlip(me)
 	local camdist = FixedMul(cv_camdist.value, me.scale)
+	local camheight = FixedMul(cv_camheight.value, me.scale)
+	
+	if (signmobj and signmobj.valid)
+		camheight = P_Lerp(exitingzoom - FU, $, 14*FU)
+		zoomfrac = P_Lerp(exitingzoom - FU, $, FU)
+	end
+	
 	camdist = FixedMul($, p.camerascale)
 	camdist = FixedMul($, zoomfrac)
 	camdist = FixedMul($, exitingzoom)
 	camdist = FixedMul($, stepmul)
 	camdist = $ + (20*FU - 20*me.scale)
 	
-	local camheight = FixedMul(cv_camheight.value, me.scale)
 	camheight = FixedMul($, zoomfrac)
 	camheight = $ - (16*FU - 16*me.scale)
 	
@@ -240,7 +254,18 @@ rawset(_G, "ExactoCam_Thinker", function(p, camera)
 		focusPos.z = ($ + me.height) - 40*FU
 		focusPos.z = $ - ((41*P_GetPlayerHeight(p)/48)) - camheight
 	end
+	focusPos.z = clamp(me.floorz, $, me.ceilingz - CEILINGHACK - cammo.height - 2*FU)
 	
+	if (signmobj and signmobj.valid)
+		local exitfrac = exitingzoom - FU
+		focusPos.x = P_Lerp(exitfrac, $, signmobj.x)
+		focusPos.y = P_Lerp(exitfrac, $, signmobj.y)
+		focusPos.z = P_Lerp(exitfrac, $, signmobj.floorz + camheight)
+		
+		ANGLETURN = P_Lerp(exitingzoom - FU, $, FixedAngle(signmobj.spawnpoint.angle*FU) + ANGLE_180)
+		AIMING = P_Lerp(exitingzoom - FU, $, -ANG20)
+	end
+
 	local twod = (me.flags2 & MF2_TWOD or twodlevel)
 	if twod
 		twodanim = P_Lerp(FU/3, $, FU)
@@ -292,17 +317,17 @@ rawset(_G, "ExactoCam_Thinker", function(p, camera)
 		ANGLETURN2 = ANGLETURN
 	end
 	
-	movewasblocked = false
-	
 	local adjustVec = Vec3.Mul(Vec3.SphereToCartesian(ANGLETURN, AIMING), (-camdist))
 	adjustVec = Vec3.Add(focusPos, adjustVec)
 	
 	-- clipping / poppercam
-	if currentsteps < MAX_STEPS
+	if currentsteps < MAX_STEPS and not movewasblocked
 		currentsteps = min($ + 2 + (MAX_STEPS - currentsteps)/4, MAX_STEPS)
 	end
+	movewasblocked = false
+	
 	cammo.flags = ($ &~(MF_NOCLIP))|(me.flags & (MF_NOCLIP))|MF_NOCLIPHEIGHT
-	if not (me.flags & (MF_NOCLIP|MF_NOCLIPHEIGHT) or p.powers[pw_carry] == CR_NIGHTSMODE or twod)
+	if not (me.flags & (MF_NOCLIP|MF_NOCLIPHEIGHT) or p.powers[pw_carry] == CR_NIGHTSMODE or twod or signmobj)
 	and (p.playerstate == PST_LIVE)
 		focusPos:ToMobjPos(cammo, true, false)
 		local steps = MAX_STEPS
@@ -317,10 +342,11 @@ rawset(_G, "ExactoCam_Thinker", function(p, camera)
 				cammo.momy = (destPos.y) - cammo.y
 				P_SlideMove(cammo)
 				cammo.momx,cammo.momy,cammo.momz = 0,0,0
-				cammo.z = clamp(cammo.floorz + FU, $, cammo.ceilingz - 30*FU)
+				cammo.z = clamp(cammo.floorz + FU, $, cammo.ceilingz - CEILINGHACK - cammo.height)
 				
 				movewasblocked = true
-				currentsteps = min($, max(i, 30))
+				local curstep = max(i, 30)
+				currentsteps = min($, curstep)
 				break
 			end
 		end
@@ -377,8 +403,9 @@ rawset(_G, "ExactoCam_Thinker", function(p, camera)
 				if (found == me) then return end
 				if (blockingmobjs[found]) then return end
 				if (found.type == MT_PLAYER and not checkplayers) then return end
-				if (found.flags & (MF_SOLID|MF_SCENERY|MF_NOTHINK) == 0) then return end
+				if (found.flags & (MF_SOLID|MF_SCENERY|MF_NOTHINK|MF_NOCLIPTHING|MF_SLIDEME) == 0) then return end
 				if (found.hitlag) then return end
+				if (found.type == MT_SIGN) then return end
 				
 				if abs(ray.x - found.x) <= ray.radius + found.radius
 				and abs(ray.y - found.y) <= ray.radius + found.radius
@@ -390,6 +417,10 @@ rawset(_G, "ExactoCam_Thinker", function(p, camera)
 			end, ray)
 		end
 		if ray and ray.valid then P_RemoveMobj(ray); end
+		
+		if R_PointToDist2(cammo.x,cammo.y, me.x,me.y) <= 64*me.scale
+			blockingmobjs[me] = me
+		end
 		
 		local radius = me.radius * 3/2
 		local height = me.height * 3/2
@@ -440,6 +471,9 @@ rawset(_G, "ExactoCam_Thinker", function(p, camera)
 			))
 				obscuring = true
 			end
+			if found == me
+				obscuring = R_PointToDist2(cammo.x,cammo.y, me.x,me.y) <= 64*me.scale
+			end
 			
 			if obscuring
 				found.alpha = P_Lerp(FU/3, $, FU/3)
@@ -479,11 +513,25 @@ rawset(_G, "ExactoCam_Thinker", function(p, camera)
 	end
 	
 	if (p.exiting)
-		exitingzoom = P_Lerp(FU/3, $, 2*FU)
-		if not (multiplayer or netgame)
-			updateangles = false
+		local multi = (netgame or multiplayer)
+		
+		--print(me.target, me.target.info.typename)
+		if (me.target and me.target.type == MT_SIGN and me.target.spawnpoint)
+		--and not ((gametyperules & GTR_FRIENDLY) and multi )--and cv_exitmove.value)
+		--and not (twod)
+			signmobj = me.target
+		end
+		
+		if (signmobj and signmobj.valid)
+			ANGLETURN2 = ANGLETURN
+		end	
+		
+		exitingzoom = P_Lerp(FU/10, $, 2*FU)
+		if not multi
+			--updateangles = false
 		end
 	else
+		signmobj = nil
 		exitingzoom = FU
 	end
 	
