@@ -177,6 +177,124 @@ addHook("ViewpointSwitch",function(p, next, forced)
 	viewpointswitch.startpoint.aim = cammo.aiming
 end)
 
+local occ_me
+local occ_ray
+local function Occ_BlockSearch(m, found)
+	if not (found and found.valid and found.health) then return end
+	if (found == occ_me) then return end
+	if (blockingmobjs[found]) then return end
+	if (found.type == MT_PLAYER and not checkplayers) then return end
+	if (found.flags & (MF_SOLID|MF_SCENERY|MF_NOTHINK|MF_NOCLIPTHING|MF_SLIDEME) == 0) then return end
+	if (found.hitlag) then return end
+	if (found.type == MT_SIGN) then return end
+	
+	if abs(occ_ray.x - found.x) <= occ_ray.radius + found.radius
+	and abs(occ_ray.y - found.y) <= occ_ray.radius + found.radius
+	and ((occ_ray.z+occ_ray.height >= found.z) and (occ_ray.z <= found.z+found.height))
+		return
+	end
+	
+	blockingmobjs[found] = found
+end
+
+local function HandleOcclusion(p,camera, adjustVec, focusPos)
+	local me = p.realmo
+
+	local checkplayers = (gametyperules & GTR_FRIENDLY) == 0
+	local ray = P_SpawnMobjFromMobj(cammo,
+		0,0,0, MT_RAY)
+	ray.height = 8*FU
+	ray.radius = 4*FU
+	ray.flags = $|MF_NOCLIPTHING|MF_NOCLIPHEIGHT|MF_NOCLIP
+	Vec3.ToMobjMom(Vec3.Mul(Vec3.SphereToCartesian(ANGLETURN,AIMING), (8*FU)), ray, true)
+	
+	occ_me = me
+	occ_ray = ray
+	
+	local blockrad = ray.radius + me.radius
+	for i = 0,255
+		if not (ray and ray.valid) then break; end
+		
+		if abs(ray.x - me.x) <= blockrad
+		and abs(ray.y - me.y) <= blockrad
+		--and ((ray.z+ray.height >= me.z) and (ray.z <= me.z+me.height))
+			P_RemoveMobj(ray)
+			break
+		end
+		
+		P_RailThinker(ray)
+		searchBlockmap("objects", Occ_BlockSearch, ray)
+	end
+	if ray and ray.valid then P_RemoveMobj(ray); end
+	
+	if R_PointToDist2(cammo.x,cammo.y, me.x,me.y) <= 64*me.scale
+		blockingmobjs[me] = me
+	end
+	
+	local radius = me.radius * 3/2
+	local height = me.height * 3/2
+	for _,found in pairs(blockingmobjs)
+		if not (found and found.valid) then continue end
+		
+		local obscuring = false
+		local intersect = P_ClosestPointOnLine3D(Vec3.MobjPosToVec(found), adjustVec, focusPos)
+		
+		local angletome = R_PointToAngle2(found.x,found.y, me.x,me.y)
+		local angdiff = AngleFixed(angletome - ANGLETURN)
+		
+		/*
+		local linesintersect = false
+		if (found.frame & FF_PAPERSPRITE or found.renderflags & RF_PAPERSPRITE)
+			local a = found.angle
+			local mstart = Vec3.New(
+				found.x - FixedMul(found.radius, cos(a)),
+				found.y - FixedMul(found.radius, sin(a)),
+				found.z
+			)
+			local mend = Vec3.New(
+				found.x + FixedMul(found.radius, cos(a)),
+				found.y + FixedMul(found.radius, sin(a)),
+				found.z
+			)
+			local mint = P_ClosestPointOnLine3D(intersect, mstart, mend)
+			linesintersect = (mint.x == intersect.x) and (mint.y == intersect.y)
+		end
+		*/
+		
+		if (abs(intersect.x - found.x) <= found.radius + radius
+		and abs(intersect.y - found.y) <= found.radius + radius
+		and (
+			found.z <= intersect.z + height -- check overhead
+			and found.z+found.height*3/2 >= intersect.z -- check underhead
+		))
+		and (
+			(angdiff <= 28*FU or angdiff >= (360 - 28)*FU)
+			or R_PointToDist2(adjustVec.x,adjustVec.y, found.x,found.y) <= 64*me.scale
+		)
+		--or linesintersect
+		or (abs(focusPos.x - found.x) <= found.radius + radius
+		and abs(focusPos.y - found.y) <= found.radius + radius
+		and (
+			found.z <= focusPos.z + height -- check overhead
+			and found.z+found.height*3/2 >= focusPos.z -- check underhead
+		))
+			obscuring = true
+		end
+		if found == me
+			obscuring = R_PointToDist2(cammo.x,cammo.y, me.x,me.y) <= 64*me.scale
+		end
+		
+		if obscuring
+			found.alpha = P_Lerp(FU/3, $, FU/3)
+		else
+			found.alpha = FixedCeil(P_Lerp(FU/2, $, FU)*100)/100
+			if found.alpha >= FU
+				blockingmobjs[_] = nil
+			end
+		end
+	end
+end
+
 rawset(_G, "ExactoCam_Thinker", function(p, camera)
 	if ExactoCam_Version > MYVERSION then return end
 	
@@ -189,6 +307,9 @@ rawset(_G, "ExactoCam_Thinker", function(p, camera)
 		if p.awayviewmobj == cammo
 			p.awayviewmobj = nil
 		end
+		if (cammo and cammo.valid)
+			HandleOcclusion(p, camera, Vec3.New(0,0,0), Vec3.MobjPosToVec(me))
+		end
 		return
 	end
 	
@@ -199,6 +320,9 @@ rawset(_G, "ExactoCam_Thinker", function(p, camera)
 			p.awayviewaiming = 0
 		end
 		wasusingexacto = false
+		if (cammo and cammo.valid)
+			HandleOcclusion(p, camera, Vec3.New(0,0,0), Vec3.MobjPosToVec(me))
+		end
 		return
 	end
 	wasusingexacto = true
@@ -378,112 +502,7 @@ rawset(_G, "ExactoCam_Thinker", function(p, camera)
 	
 	-- invisicam
 	if (p.playerstate == PST_LIVE)
-		local checkplayers = (gametyperules & GTR_FRIENDLY) == 0
-		local ray = P_SpawnMobjFromMobj(cammo,
-			0,0,0, MT_RAY)
-		ray.height = 8*FU
-		ray.radius = 4*FU
-		ray.flags = $|MF_NOCLIPTHING|MF_NOCLIPHEIGHT|MF_NOCLIP
-		Vec3.ToMobjMom(Vec3.Mul(Vec3.SphereToCartesian(ANGLETURN,AIMING), (8*FU)), ray, true)
-		
-		local blockrad = ray.radius + me.radius
-		for i = 0,255
-			if not (ray and ray.valid) then break; end
-			
-			if abs(ray.x - me.x) <= blockrad
-			and abs(ray.y - me.y) <= blockrad
-			--and ((ray.z+ray.height >= me.z) and (ray.z <= me.z+me.height))
-				P_RemoveMobj(ray)
-				break
-			end
-			
-			P_RailThinker(ray)
-			searchBlockmap("objects", function(m, found)
-				if not (found and found.valid and found.health) then return end
-				if (found == me) then return end
-				if (blockingmobjs[found]) then return end
-				if (found.type == MT_PLAYER and not checkplayers) then return end
-				if (found.flags & (MF_SOLID|MF_SCENERY|MF_NOTHINK|MF_NOCLIPTHING|MF_SLIDEME) == 0) then return end
-				if (found.hitlag) then return end
-				if (found.type == MT_SIGN) then return end
-				
-				if abs(ray.x - found.x) <= ray.radius + found.radius
-				and abs(ray.y - found.y) <= ray.radius + found.radius
-				and ((ray.z+ray.height >= found.z) and (ray.z <= found.z+found.height))
-					return
-				end
-				
-				blockingmobjs[found] = found
-			end, ray)
-		end
-		if ray and ray.valid then P_RemoveMobj(ray); end
-		
-		if R_PointToDist2(cammo.x,cammo.y, me.x,me.y) <= 64*me.scale
-			blockingmobjs[me] = me
-		end
-		
-		local radius = me.radius * 3/2
-		local height = me.height * 3/2
-		for _,found in pairs(blockingmobjs)
-			if not (found and found.valid) then continue end
-			
-			local obscuring = false
-			local intersect = P_ClosestPointOnLine3D(Vec3.MobjPosToVec(found), adjustVec, focusPos)
-			
-			local angletome = R_PointToAngle2(found.x,found.y, me.x,me.y)
-			local angdiff = AngleFixed(angletome - ANGLETURN)
-			
-			/*
-			local linesintersect = false
-			if (found.frame & FF_PAPERSPRITE or found.renderflags & RF_PAPERSPRITE)
-				local a = found.angle
-				local mstart = Vec3.New(
-					found.x - FixedMul(found.radius, cos(a)),
-					found.y - FixedMul(found.radius, sin(a)),
-					found.z
-				)
-				local mend = Vec3.New(
-					found.x + FixedMul(found.radius, cos(a)),
-					found.y + FixedMul(found.radius, sin(a)),
-					found.z
-				)
-				local mint = P_ClosestPointOnLine3D(intersect, mstart, mend)
-				linesintersect = (mint.x == intersect.x) and (mint.y == intersect.y)
-			end
-			*/
-			
-			if (abs(intersect.x - found.x) <= found.radius + radius
-			and abs(intersect.y - found.y) <= found.radius + radius
-			and (
-				found.z <= intersect.z + height -- check overhead
-				and found.z+found.height*3/2 >= intersect.z -- check underhead
-			))
-			and (
-				(angdiff <= 28*FU or angdiff >= (360 - 28)*FU)
-				or R_PointToDist2(adjustVec.x,adjustVec.y, found.x,found.y) <= 64*me.scale
-			)
-			--or linesintersect
-			or (abs(focusPos.x - found.x) <= found.radius + radius
-			and abs(focusPos.y - found.y) <= found.radius + radius
-			and (
-				found.z <= focusPos.z + height -- check overhead
-				and found.z+found.height*3/2 >= focusPos.z -- check underhead
-			))
-				obscuring = true
-			end
-			if found == me
-				obscuring = R_PointToDist2(cammo.x,cammo.y, me.x,me.y) <= 64*me.scale
-			end
-			
-			if obscuring
-				found.alpha = P_Lerp(FU/3, $, FU/3)
-			else
-				found.alpha = FixedCeil(P_Lerp(FU/2, $, FU)*100)/100
-				if found.alpha >= FU
-					blockingmobjs[_] = nil
-				end
-			end
-		end
+		HandleOcclusion(p, camera, adjustVec, focusPos)
 	else
 		local ha,va = R_PointTo3DAngles(cammo.x,cammo.y,cammo.z, focusPos.x,focusPos.y,focusPos.z)
 		ANGLETURN2 = ha
