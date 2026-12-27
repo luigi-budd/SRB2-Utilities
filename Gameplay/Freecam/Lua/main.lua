@@ -1,7 +1,3 @@
-/*
-	TODO:
-	-holding alt allows speed changes with mwheel
-*/
 rawset(_G,"clamp",function(minimum,value,maximum)
 	return max(minimum,min(maximum,value))
 end)
@@ -16,12 +12,17 @@ rawset(_G,"R_PointTo3DAngles",function(x1,y1,z1, x2,y2,z2)
 end)
 local function P_Lerp(frac, from, to)
 	local final = from + FixedMul(to - from, frac)
-	if abs(final - from) < 3
-	and (final < 0 and from < 0)
+	if abs(final - from) < 3 and frac > 3
+	--and (final < 0 and from > 0)
 		final = 0
 	end
 	return final
 end
+
+rawset(_G, "FCAM_FREE", 0)
+rawset(_G, "FCAM_ATTACH", 1)
+rawset(_G, "FCAM_TARGET", 2) -- playerlock toggle from older versions
+rawset(_G, "FCAM_MAXMODES", 3)
 
 rawset(_G,"freecam_active",false)
 local freecam_mo = nil
@@ -42,13 +43,19 @@ local freecam_vars = {
 	frozen = false,
 	hidehud = false,
 	drawcontrols = true,
-	playerlock = nil,
+	-- playerlock = nil,
+	target = nil,
+	camera = nil,
 	noclip = true,
+	mode = FCAM_FREE,
 	
+	disp = {x = 0, y = 0, z = 0},
 	x = 0, y = 0, z = 0,
 	momx = 0, momy = 0, momz = 0,
 	angle = 0, aiming = 0,
 }
+rawset(_G, "freecam_vars", freecam_vars)
+
 local freecam_buttons = {
 	rollleft = 0, -- z
 	zrelease = 0,
@@ -72,8 +79,12 @@ end
 local function checkbuttons(ev, keydown)
 	if not freecam_active then return end
 	if chatactive then return end
+	if MenuLib.client.textbuffer ~= nil then return end
+	if not MenuLib.noMenuOpenAtAll() then return end
+	
 	local key = ev.name
 	local vars = freecam_vars
+	local cam = freecam_mo
 	local btn = freecam_buttons
 	local eat = nil
 	
@@ -126,8 +137,9 @@ local function checkbuttons(ev, keydown)
 			vars.speed = 12*FU
 			vars.friction = FU * 85/100
 			vars.panfric = FU
-			vars.playerlock = nil
+			--vars.playerlock = nil
 			vars.noclip = true
+			vars.mode = FCAM_FREE
 			
 			eat = true
 		end
@@ -148,12 +160,31 @@ local function checkbuttons(ev, keydown)
 			vars.noclip = not $
 			eat = true
 		end
+		/*
 		if key == "l" and keydown and not vars.frozen
 			if (vars.playerlock and vars.playerlock.valid)
 				vars.playerlock = nil
 			else
 				vars.playerlock = displayplayer
 			end
+			eat = true
+		end
+		*/
+		if key == "," and keydown and not vars.frozen
+			vars.mode = ($ + 1) % FCAM_MAXMODES
+			
+			if vars.mode == FCAM_ATTACH and (vars.target and vars.target.valid)
+				local char = vars.target.realmo
+				vars.disp.x = cam.x - char.x
+				vars.disp.y = cam.y - char.y
+				vars.disp.z = cam.z - char.z
+			end
+			
+			eat = true
+		end
+		if key == "." and keydown and not vars.frozen
+		and (MenuLib.noMenuOpenAtAll() and MenuLib.client.textbuffer == nil)
+			MenuLib.initPopup(MenuLib.findMenu("freecam_settings"))
 			eat = true
 		end
 		
@@ -199,6 +230,8 @@ local function checkbuttons(ev, keydown)
 end
 local function buttonthink()
 	if not freecam_active then return end
+	if MenuLib.client.textbuffer ~= nil then return end
+	if not MenuLib.noMenuOpenAtAll() then return end
 	local vars = freecam_vars
 	local btn = freecam_buttons
 	
@@ -229,19 +262,21 @@ addHook("KeyUp", function(ev)
 	return checkbuttons(ev, false)
 end)
 
-local function locktoplayer(p,cmd)
-	if (freecam_vars.playerlock and freecam_vars.playerlock.valid)
+local function traceplayer(p,cmd)
+	if (freecam_vars.mode == FCAM_TARGET)
+	and (freecam_vars.target and freecam_vars.target.valid)
 		local cmo = freecam_mo
-		local pmo = freecam_vars.playerlock.realmo
+		local pmo = freecam_vars.target.realmo
 		local ha,va = R_PointTo3DAngles(
-			cmo.x, cmo.y, cmo.z,
+			cmo.x + cmo.momx, cmo.y + cmo.momy, cmo.z + cmo.momz,
+			-- we should probably be accounting for their momentum as well but...
 			pmo.x, pmo.y, pmo.z + pmo.height / 2
 		)
 		freecam_cmd.angleturn = ha >> 16
 		freecam_cmd.aiming = va >> 16
-	else
-		freecam_vars.playerlock = nil
+		return true
 	end
+	return false
 end
 
 local cv_invertmouse = CV_FindVar("invertmouse")
@@ -253,7 +288,11 @@ local TICCMD_RECIEVED = 1 -- ouuuu
 addHook("PlayerCmd",function(p, cmd)
 	if not freecam_active then return end
 	
-	if freecam_vars.frozen then locktoplayer(p,cmd); return end
+	local frozen = freecam_vars.frozen
+	if not MenuLib.noMenuOpenAtAll() then frozen = true end
+	if MenuLib.client.textbuffer ~= nil then frozen = true; end
+	if frozen then traceplayer(p,cmd); return end
+	
 	if not cv_fov
 		cv_fov = CV_FindVar("fov")
 	end
@@ -331,7 +370,7 @@ addHook("PlayerCmd",function(p, cmd)
 	panmom.angle = P_Lerp(freecam_vars.panfric, $, 0)
 	panmom.aiming = P_Lerp(freecam_vars.panfric, $, 0)
 	
-	locktoplayer(p,cmd)
+	traceplayer(p,cmd)
 	
 	freecam_cmd.oldbuttons = (freecam_cmd.buttons or 0)
 	freecam_cmd.forwardmove = cmd.forwardmove
@@ -403,11 +442,15 @@ addHook("ViewpointSwitch",function(p, next, forced)
 		nmo.z + nmo.height * 2
 	}
 	freecam_cmd.angleturn = next.cmd.angleturn
-	freecam_cmd.aiming = 0
+	freecam_cmd.aiming = next.cmd.aiming
 	
+	freecam_vars.target = next
+	
+	/*
 	if freecam_vars.playerlock and freecam_vars.playerlock.valid
 		freecam_vars.playerlock = next
 	end
+	*/
 end)
 
 local function SaveState()
@@ -452,6 +495,7 @@ addHook("PostThinkFrame",do
 		
 		LoadState(freecam_mo)
 		camera.chase = true
+		freecam_vars.camera = freecam_mo
 	end
 	
 	local cmd = freecam_cmd
@@ -477,14 +521,6 @@ addHook("PostThinkFrame",do
 	local zoommul = FixedDiv(cv_fov.value + freecam_vars.fov_fixed, cv_fov.value)
 	local speed = vars.speed
 	local friction = vars.friction
-	if vars.slowtoggle
-		speed = $ / 12
-		if zoommul > FU
-			speed = FixedDiv($, zoommul)
-		elseif zoommul < FU
-			speed = FixedMul($, zoommul)
-		end
-	end
 	
 	local sine = {
 		angle   = sin(cam.angle),
@@ -549,6 +585,31 @@ addHook("PostThinkFrame",do
 	if vars.frozen
 		cam.momx,cam.momy,cam.momz = 0,0,0
 	end
+	if vars.mode == FCAM_ATTACH and (vars.target and vars.target.valid)
+		local char = vars.target.realmo
+		if vars.noclip
+			P_MoveOrigin(cam,
+				char.x + vars.disp.x,
+				char.y + vars.disp.y,
+				char.z + vars.disp.z
+			)
+		else
+			P_MoveOrigin(cam, char.x,char.y,char.z)
+			
+			local finalx = char.x + vars.disp.x
+			local finaly = char.y + vars.disp.y
+			if not P_TryMove(cam, finalx, finaly, true)
+				local ox = cam.momx
+				local oy = cam.momy
+				cam.momx = (finalx) - cam.x
+				cam.momy = (finaly) - cam.y
+				P_SlideMove(cam)
+				cam.momx = ox
+				cam.momy = oy
+			end
+			cam.z = clamp(cam.floorz, char.z + vars.disp.z, cam.ceilingz)
+		end
+	end
 	
 	local f_in = (mouse.buttons & MB_SCROLLUP)
 	local f_out = (mouse.buttons & MB_SCROLLDOWN)
@@ -563,11 +624,7 @@ addHook("PostThinkFrame",do
 		end
 	end
 	local cur_fov = cv_fov.value/FU
-	if (cur_fov + vars.fov > FOV_MAX)
-		vars.fov = $ - 5
-	elseif (cur_fov + vars.fov < FOV_MIN)
-		vars.fov = $ + 5
-	end
+	vars.fov = clamp(FOV_MIN - cur_fov, $, FOV_MAX - cur_fov)
 	vars.fov_fixed = $ + FixedMul((vars.fov*FU) - $, FU / 3)
 	displayplayer.fovadd = vars.fov_fixed
 	vars.zoomanim = max($ - 1, 0)
@@ -577,17 +634,35 @@ addHook("PostThinkFrame",do
 	vars.rotation_fixed = $ + FixedMul((vars.rotation*FU) - $, FU / 3)
 	displayplayer.viewrollangle = FixedAngle(vars.rotation_fixed)
 
+	cam.flags2 = ($ &~MF2_OBJECTFLIP)|(displayplayer.realmo.flags2 & MF2_OBJECTFLIP)
+	cam.flags = $|MF_NOTHINK
+	
+	if vars.mode == FCAM_FREE or vars.mode == FCAM_TARGET
+		P_XYMovement(cam)
+		P_ZMovement(cam)
+		
+		-- this is done again so that moving the camera
+		-- doesnt cause the view to jitter
+		if traceplayer()
+			cam.angle = cmd.angleturn << 16
+			cam.aiming = cmd.aiming << 16
+		end
+	elseif vars.mode == FCAM_ATTACH
+		vars.disp.x = $ + cam.momx
+		vars.disp.y = $ + cam.momy
+		vars.disp.z = $ + cam.momz
+	end
 	displayplayer.awayviewmobj = cam
 	displayplayer.awayviewaiming = cam.aiming
 	displayplayer.awayviewtics = 2
-	cam.flags2 = ($ &~MF2_OBJECTFLIP)|(displayplayer.realmo.flags2 & MF2_OBJECTFLIP)
-	
-	if (cam.flags & MF_NOTHINK)
-		P_XYMovement(cam)
-		P_ZMovement(cam)
-	end
 	SaveState()
 end)
+
+local modenames = {
+	[FCAM_FREE] = "free-cam",
+	[FCAM_ATTACH] = "attached-cam",
+	[FCAM_TARGET] = "player-tracer",
+}
 
 addHook("HUD",function(v)
 	if not freecam_active then return end
@@ -595,6 +670,7 @@ addHook("HUD",function(v)
 	local cam = freecam_mo
 	local vars = freecam_vars
 	if (vars.hidehud) then return end
+	if MenuLib.client.textbuffer ~= nil then return end
 	
 	if not v.dointerp
 		v.dointerp = function(tag)
@@ -617,9 +693,17 @@ addHook("HUD",function(v)
 			V_ALLOWLOWERCASE|V_SNAPTOBOTTOM, "small-thin-center"
 		)
 	end
+	/*
 	if vars.playerlock and vars.playerlock.valid
 		v.drawString(160 - spacing, 190,
 			"lock-on: "..(vars.playerlock.name),
+			V_ALLOWLOWERCASE|V_SNAPTOBOTTOM, "small-thin-center"
+		)
+	end
+	*/
+	if vars.mode ~= FCAM_FREE and (vars.target and vars.target.valid)
+		v.drawString(160 - spacing, 185,
+			"targeting "..(vars.target.name),
 			V_ALLOWLOWERCASE|V_SNAPTOBOTTOM, "small-thin-center"
 		)
 	end
@@ -628,8 +712,12 @@ addHook("HUD",function(v)
 		("%.2f fu/t"):format(vars.speed),
 		V_ALLOWLOWERCASE|V_SNAPTOBOTTOM, "small-thin-center"
 	)
+	v.drawString(160 - spacing, 190,
+		"stiffness:",
+		V_ALLOWLOWERCASE|V_SNAPTOBOTTOM, "small-thin-center"
+	)
 	v.drawString(160, 190,
-		("stiffness: %.2f%% move"):format((FU - vars.friction) * 100),
+		("%.2f%% move"):format((FU - vars.friction) * 100),
 		V_ALLOWLOWERCASE|V_SNAPTOBOTTOM, "small-thin-center"
 	)
 	v.drawString(160 + spacing, 190,
@@ -700,8 +788,8 @@ addHook("HUD",function(v)
 	
 	if (vars.drawcontrols)
 		local controls = {
-			"[Z] - rotate left",
-			"[X] - rotate right",
+			"[Z] - rotate view left",
+			"[X] - rotate view right",
 			"double tap either to reset",
 			"",
 			"[U/I] - change speed",
@@ -710,22 +798,30 @@ addHook("HUD",function(v)
 			"",
 			"[C] - reset settings",
 			"[V] - freeze camera",
-			"[-] - hide hud",
+			"[-] - hide all hud",
 			"[=] - hide side info",
-			"[L] - player lock",
+			--"[L] - player lock",
 			"[B] - toggle noclipping",
 			"",
-			"[scroll wheel] - adjust zoom",
-			"[mwheel down] - reset zoom",
+			"[scroll up/down] - adjust zoom",
+			"[mouse wheel press] - reset zoom",
+			"",
+			"[.] - camera menu",
+			"[,] - cycle camera mode",
+			"",
+			"arrow keys to pan",
+			"ctrl + arrow keys to move",
 		}
 		local x = 2
 		local y = 160 - (5 * #controls)
-		for i = 1,#controls
-			v.drawString(x,y, controls[i],
-				V_ALLOWLOWERCASE|V_SNAPTOLEFT,
-				"small-thin"
-			)
-			y = $ + 5
+		if MenuLib.noMenuOpenAtAll()
+			for i = 1,#controls
+				v.drawString(x,y, controls[i],
+					V_ALLOWLOWERCASE|V_SNAPTOLEFT,
+					"small-thin"
+				)
+				y = $ + 5
+			end
 		end
 		
 		local todo = {
@@ -762,7 +858,7 @@ addHook("HUD",function(v)
 		end
 		
 		x = (320 - 2)
-		y = 160 - (5 * #pos)
+		y = 160 - (5 * (#pos + 2))
 		for i = 1,#pos
 			v.drawString(x,y, pos[i],
 				V_ALLOWLOWERCASE|V_SNAPTORIGHT,
@@ -773,7 +869,12 @@ addHook("HUD",function(v)
 		v.drawString(x,y, "noclip = "..(vars.noclip and "on" or "off"),
 			V_ALLOWLOWERCASE|V_SNAPTORIGHT,
 			"small-thin-right"
-		)
+		); y = $ + 5
+		
+		v.drawString(x,y, "cam mode = " .. modenames[freecam_vars.mode],
+			V_ALLOWLOWERCASE|V_SNAPTORIGHT,
+			"small-thin-right"
+		); y = $ + 5
 	end
 end,"game")
 
@@ -798,13 +899,15 @@ COM_AddCommand("freecam",function(p)
 			freecam_mo = P_SpawnMobjFromMobj(p.realmo, 0,0,0, MT_RAY)
 			local cam = camera
 			local aiming = cam.aiming
+			local camz = cam.z - 41*freecam_mo.height/48
 			if (p.awayviewtics and p.awayviewmobj and p.awayviewmobj.valid)
 				cam = p.awayviewmobj
 				aiming = p.awayviewaiming
+				camz = cam.z
 			end
 			freecam_mo.height = cam.height
 			freecam_mo.radius = cam.radius
-			P_SetOrigin(freecam_mo, cam.x,cam.y,cam.z - 41*freecam_mo.height/48)
+			P_SetOrigin(freecam_mo, cam.x,cam.y,camz)
 			
 			freecam_mo.tics = -1
 			freecam_mo.fuse = -1
@@ -824,6 +927,8 @@ COM_AddCommand("freecam",function(p)
 			camera.chase = true
 		end
 		freecam_active = true
+		freecam_vars.target = p
+		freecam_vars.camera = freecam_mo
 		
 		/*
 		freecam_vars.fov = 0
@@ -841,10 +946,11 @@ COM_AddCommand("freecam",function(p)
 		freecam_vars.friction = FU * 85/100
 		freecam_vars.panfric = FU
 		*/
-		freecam_vars.playerlock = nil
+		-- freecam_vars.playerlock = nil
 	end
 end,COM_LOCAL)
 
+-- Lol! this is just a personal tool i use for debugging n whatnot
 COM_AddCommand("warptofreecam",function(p)
 	if not freecam_active then return end
 	
