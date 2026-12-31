@@ -162,7 +162,7 @@ do -- page 3
 				freecam_vars.mode = value
 				-- lol
 				if value == FCAM_ATTACH and (freecam_vars.target and freecam_vars.target.valid)
-					local char = freecam_vars.target.realmo
+					local char = freecam_vars.target.realmo or freecam_vars.target.mo
 					local cam = freecam_vars.camera
 					freecam_vars.disp.x = cam.x - char.x
 					freecam_vars.disp.y = cam.y - char.y
@@ -180,6 +180,29 @@ do -- page 3
 		return w + 2
 	end
 	
+	local function DoResetButton(v,menu,item,x,y)
+		S_StartSound(nil, sfx_menu1)
+		if LDemo and LDemo.ghosts[1]
+			freecam_vars.target = LDemo.ghosts[1]
+		else
+			freecam_vars.target = consoleplayer
+		end
+		
+		if freecam_vars.mode == FCAM_ATTACH
+			local char = freecam_vars.target.realmo or freecam_vars.target.mo
+			local cam = freecam_vars.camera
+			freecam_vars.disp.x = cam.x - char.x
+			freecam_vars.disp.y = cam.y - char.y
+			freecam_vars.disp.z = cam.z - char.z
+		end
+	end
+	local function ResetButtonName(v,menu,item,x,y)
+		if LDemo and LDemo.ghosts[1]
+			return LDemo.ghosts[1].name .. "\x87 (Replay Ghost)"
+		else
+			return "Track yourself"
+		end
+	end
 	addItem({
 		type = "custom",
 		label = "Camera Mode",
@@ -255,7 +278,7 @@ do -- page 3
 								freecam_vars.target = players[i]
 								
 								if freecam_vars.mode == FCAM_ATTACH
-									local char = freecam_vars.target.realmo
+									local char = freecam_vars.target.realmo or freecam_vars.target.mo
 									local cam = freecam_vars.camera
 									freecam_vars.disp.x = cam.x - char.x
 									freecam_vars.disp.y = cam.y - char.y
@@ -289,16 +312,7 @@ do -- page 3
 						selecting = -3
 						ML.client.canPressSomething = true
 						if ML.client.mouseHeld == -1
-							S_StartSound(nil, sfx_menu1)
-							freecam_vars.target = consoleplayer
-							
-							if freecam_vars.mode == FCAM_ATTACH
-								local char = freecam_vars.target.realmo
-								local cam = freecam_vars.camera
-								freecam_vars.disp.x = cam.x - char.x
-								freecam_vars.disp.y = cam.y - char.y
-								freecam_vars.disp.z = cam.z - char.z
-							end
+							DoResetButton(v,menu,item,x,y)
 						end
 					end
 				end
@@ -323,7 +337,7 @@ do -- page 3
 						name = $ .. "\x82 (You!)"
 					end
 				else
-					name = "Track yourself"
+					name = ResetButtonName(v,menu,item,x,y)
 				end
 				local len = v.stringWidth(name, 0, "thin") / 2
 				

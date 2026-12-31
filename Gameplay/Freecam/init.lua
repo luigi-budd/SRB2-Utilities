@@ -6,7 +6,7 @@ for _, file in ipairs({
 	"Vec2",
 	"main",
 	
-	"menus/options",
+	"menus/cammenu",
 })
 	dofile(file .. ".lua")
 end

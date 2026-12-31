@@ -174,7 +174,7 @@ local function checkbuttons(ev, keydown)
 			vars.mode = ($ + 1) % FCAM_MAXMODES
 			
 			if vars.mode == FCAM_ATTACH and (vars.target and vars.target.valid)
-				local char = vars.target.realmo
+				local char = vars.target.realmo or vars.target.mo
 				vars.disp.x = cam.x - char.x
 				vars.disp.y = cam.y - char.y
 				vars.disp.z = cam.z - char.z
@@ -266,7 +266,7 @@ local function traceplayer(p,cmd)
 	if (freecam_vars.mode == FCAM_TARGET)
 	and (freecam_vars.target and freecam_vars.target.valid)
 		local cmo = freecam_mo
-		local pmo = freecam_vars.target.realmo
+		local pmo = freecam_vars.target.realmo or freecam_vars.mo
 		local ha,va = R_PointTo3DAngles(
 			cmo.x + cmo.momx, cmo.y + cmo.momy, cmo.z + cmo.momz,
 			-- we should probably be accounting for their momentum as well but...
@@ -586,7 +586,7 @@ addHook("PostThinkFrame",do
 		cam.momx,cam.momy,cam.momz = 0,0,0
 	end
 	if vars.mode == FCAM_ATTACH and (vars.target and vars.target.valid)
-		local char = vars.target.realmo
+		local char = vars.target.realmo or vars.target.mo
 		if vars.noclip
 			P_MoveOrigin(cam,
 				char.x + vars.disp.x,
